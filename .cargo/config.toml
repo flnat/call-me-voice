@@ -1,0 +1,3 @@
+# Link with Apple's tools. The `cc` that Nix puts first does not find libiconv.
+[target.aarch64-apple-darwin]
+linker = "/usr/bin/cc"

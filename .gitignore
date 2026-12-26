@@ -1,0 +1,10 @@
+.DS_Store
+*.log
+.env
+
+# Build output and models
+target/
+models/
+
+# The settings of one owner
+settings.json
