@@ -10,9 +10,9 @@ It speaks English only, and one call at a time is possible.
 
 ## What you need
 
-- A computer with macOS or Linux that is awake when you are to be rung. So far, real calls have only been tried on macOS 27 with Apple Silicon. On Linux, only the automatic tests have run. A call takes about 1 GB of memory.
+- A computer with macOS or Linux that is awake when you are to be rung. A call takes about 1 GB of memory.
 - [Claude Code](https://code.claude.com), up to date and logged in. The helper runs on your plan.
-- [Rust](https://rustup.rs) 1.89 or newer, CMake, and a C++ compiler. On a Mac, `xcode-select --install` brings the compiler.
+- [Rust](https://rustup.rs) 1.89 or newer, CMake, and a C++ compiler. On a Mac, `xcode-select --install` brings the compiler. On Linux, you also need pkg-config and the headers of OpenSSL (`libssl-dev` on Debian and Ubuntu).
 
 ## Setup
 
