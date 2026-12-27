@@ -2,21 +2,21 @@
 
 use std::time::{Duration, SystemTime};
 
-use crate::mac::{self, Result};
 use crate::settings::settings;
+use crate::system::{self, Result};
 
 const DAY: u32 = 24 * 60;
 
 pub async fn may_ping() -> Result<bool> {
-    Ok(wait_minutes(mac::minute_of_day().await?, 0, settings().hours) == 0)
+    Ok(wait_minutes(system::minute_of_day().await?, 0, settings().hours) == 0)
 }
 
 /// The time to ring again after this many minutes, and how to say it. Moves to the next morning
 /// if that is outside the hours.
 pub async fn ring_at(delay: u32) -> Result<(SystemTime, String)> {
-    let wait = wait_minutes(mac::minute_of_day().await?, delay, settings().hours);
+    let wait = wait_minutes(system::minute_of_day().await?, delay, settings().hours);
     let at = SystemTime::now() + Duration::from_secs(u64::from(wait) * 60);
-    Ok((at, mac::time_in(wait).await?))
+    Ok((at, system::time_in(wait).await?))
 }
 
 fn wait_minutes(now: u32, delay: u32, (from, to): (u32, u32)) -> u32 {
@@ -50,7 +50,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_mac_tells_the_time() {
-        assert!(mac::minute_of_day().await.unwrap() < DAY);
-        assert!(mac::time_in(30).await.unwrap().contains(':'));
+        assert!(system::minute_of_day().await.unwrap() < DAY);
+        assert!(system::time_in(30).await.unwrap().contains(':'));
     }
 }

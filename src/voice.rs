@@ -1,13 +1,13 @@
-//! The bot's voice: Kokoro, running on this Mac through sherpa-onnx.
+//! The bot's voice: Kokoro, running on this computer through sherpa-onnx.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use sherpa_onnx::{GenerationConfig, OfflineTts, OfflineTtsConfig};
 
-use crate::mac::Result;
 use crate::segment::write_wav;
 use crate::settings::settings;
+use crate::system::Result;
 
 /// The voice "Heart". The model has more than fifty, see the list of speakers at
 /// <https://k2-fsa.github.io/sherpa/onnx/tts/pretrained_models/kokoro.html>.

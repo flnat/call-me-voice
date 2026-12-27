@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 
 use crate::call::Room;
 use crate::clock;
-use crate::mac::Result;
+use crate::system::Result;
 
 /// Discord allows five buttons in a row, and one is for an answer in the owner's own words.
 const OPTIONS: std::ops::RangeInclusive<usize> = 2..=4;

@@ -1,6 +1,7 @@
 //! The whole course of one question: ring, talk, ask in writing, ring again.
 //! The helper does the talking. The agent's commands reach the call through a socket.
 
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -16,7 +17,7 @@ use crate::call::{abandoned, decision_note, Call, Heard, Room, Spoken};
 use crate::choice::{Choice, Click};
 use crate::clock;
 use crate::helper::{Helper, Wish};
-use crate::mac::{log, Result};
+use crate::system::{folder, log, Result};
 
 /// How long a question stays open at most.
 const LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
@@ -28,7 +29,7 @@ const AGENT_LIMIT: Duration = Duration::from_secs(45);
 const MAX_SILENCES: usize = 3;
 /// Starting usually takes a few seconds.
 const START_LIMIT: Duration = Duration::from_secs(60);
-/// How long to wait before trying again to reach Discord, for example after the Mac has slept.
+/// How long to wait before trying again to reach Discord, for example after the computer has slept.
 const RETRY_AFTER: Duration = Duration::from_secs(15);
 
 /// Between the parts of a request on the socket, and at its end.
@@ -37,18 +38,18 @@ const END: u8 = 4;
 /// Sent back once the agent has the answer.
 const RECEIVED: u8 = 6;
 
-/// macOS gives every user a temporary folder that others cannot open.
 pub fn socket() -> PathBuf {
-    std::env::temp_dir().join("call-me-voice.sock")
+    folder().join("call-me-voice.sock")
 }
 
 /// Locked as long as there is a call.
 fn lock_file() -> PathBuf {
-    std::env::temp_dir().join("call-me-voice.lock")
+    folder().join("call-me-voice.lock")
 }
 
+/// Has everything in it that is said, so nobody else on this computer may read it.
 fn log_file() -> PathBuf {
-    std::env::temp_dir().join("call-me-voice.log")
+    folder().join("call-me-voice.log")
 }
 
 /// Starts the call as a process of its own, so that it outlives the agent's command.
@@ -62,7 +63,12 @@ pub async fn start(args: &[String]) -> Result<()> {
         );
     }
     let _ = std::fs::remove_file(socket()); // Left over from a call that crashed.
-    let log = std::fs::File::create(log_file())?;
+    let _ = std::fs::remove_file(log_file());
+    let log = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(log_file())?;
     let mut call = Command::new(std::env::current_exe()?)
         .arg("hold")
         .args(args)
@@ -518,7 +524,7 @@ impl Session {
                     return Ok(Writing::Closed);
                 }
                 () = gone(&mut self.waiting) => {}
-                // Looks at the clock now and then, because a long sleep stands still while the Mac sleeps.
+                // Looks at the clock now and then, because a long sleep stands still while the computer sleeps.
                 () = sleep(Duration::from_secs(5)) => {
                     let now = SystemTime::now();
                     if now >= self.until {
@@ -532,13 +538,13 @@ impl Session {
                     }
                     if ring_at.is_some_and(|at| now >= at) {
                         if clock::may_ping().await? {
-                            // Without a network, for example right after the Mac has slept, try again soon.
+                            // Without a network, for example right after the computer has slept, try again soon.
                             if self.take_buttons(message, "I'm ringing you again now.").await {
                                 return Ok(Writing::RingAgain);
                             }
                             ring_at = Some(now + RETRY_AFTER);
                         } else {
-                            ring_at = Some(clock::ring_at(0).await?.0); // The Mac slept for too long.
+                            ring_at = Some(clock::ring_at(0).await?.0); // It slept for too long.
                         }
                     }
                 }

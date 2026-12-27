@@ -2,7 +2,7 @@
 
 Your coding agent needs a decision, and you are not at the computer. It pings you on Discord, you join a voice channel, and you talk it through. The agent gets your decision and carries on.
 
-- A helper does the talking: a small Claude without any tools. It knows only what the agent has told it, so it answers in about a second. It repeats your decision and waits for a clear yes.
+- A helper does the talking: a small Claude without any tools. It knows only what the agent has told it, so it answers within a few seconds. It repeats your decision and waits for a clear yes.
 - You can interrupt it, and you can ask it something. If it does not know the answer, it asks the agent.
 - If you do not come, you get the question in writing, with buttons to answer it, to talk now, or to be rung again later.
 
@@ -10,10 +10,9 @@ It speaks English only, and one call at a time is possible.
 
 ## What you need
 
-- A Mac that is awake when you are to be rung. Tried on macOS 27 with Apple Silicon only. A call takes about 1 GB of memory.
+- A computer with macOS or Linux that is awake when you are to be rung. So far, real calls have only been tried on macOS 27 with Apple Silicon. On Linux, only the automatic tests have run. A call takes about 1 GB of memory.
 - [Claude Code](https://code.claude.com), up to date and logged in. The helper runs on your plan.
-- Apple's command line tools: `xcode-select --install`
-- [Rust](https://rustup.rs) 1.89 or newer, and CMake
+- [Rust](https://rustup.rs) 1.89 or newer, CMake, and a C++ compiler. On a Mac, `xcode-select --install` brings the compiler.
 
 ## Setup
 
@@ -22,11 +21,13 @@ It speaks English only, and one call at a time is possible.
    - Set "Install Link" to "None" under "Installation", then switch "Public Bot" off under "Bot". Otherwise others can add your bot to their servers. The program refuses to start if the bot is in more than one.
    - It needs no privileged intents.
    - Invite it with a link from the "OAuth2" page: scope `bot`, permissions View Channels, Send Messages, Connect and Speak.
-3. **The bot's token** goes into the Mac's keychain. This asks for it without showing it:
+3. **The bot's token.** On a Mac it goes into the keychain. This asks for it without showing it:
 
    ```bash
    security add-generic-password -U -a "$USER" -s call-me-discord -w
    ```
+
+   On Linux, set `CALL_ME_DISCORD_TOKEN` in the environment that your agent runs in, for example from your password manager. Do not put it into a file of a project.
 
 4. **The models and the program.** The voice is [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), the speech recognition is NVIDIA's [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), and [Silero](https://github.com/snakers4/silero-vad) tells a voice from a noise. Together they take about 1 GB on the disk. In this folder:
 
@@ -93,10 +94,10 @@ The call goes on in a process of its own until the question is answered, `end` c
 
 ## Where your words go
 
-- Your voice goes through Discord, encrypted from end to end. Listening and speaking happen on your Mac. What you say is never written to the disk, only its text.
+- Your voice goes through Discord, encrypted from end to end. Listening and speaking happen on your computer. What you say is never written to the disk, only its text.
 - The text of the talk and the briefing go to Claude, like anything you write to your agent.
 - Pings, summaries, written answers and decisions stay in your Discord channel.
-- The log of the last call, with everything that was said, is `$TMPDIR/call-me-voice.log`. The next call overwrites it.
+- The log of the last call, with everything that was said, is `call-me-voice.log` in your folder for temporary files; `call` prints where. The next call overwrites it.
 
 Speech recognition mishears, a loud noise can still sound like a "yeah", and the helper is a small model. Do not let a spoken yes alone delete, pay or publish anything.
 

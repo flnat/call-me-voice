@@ -6,10 +6,10 @@ mod clock;
 mod ears;
 mod hearing;
 mod helper;
-mod mac;
 mod segment;
 mod session;
 mod settings;
+mod system;
 mod voice;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,8 +25,8 @@ use tokio::sync::{mpsc, watch};
 
 use call::{Call, Room};
 use choice::{Choice, Click};
-use mac::{log, Result};
 use session::Session;
+use system::{log, Result};
 
 const USAGE: &str = "usage:
   call-me-voice call <ping> <summary> <briefing> <option> <option> [<option>...]
@@ -137,7 +137,7 @@ async fn hold(ping: &str, summary: &str, briefing: &str, options: &[&str]) -> Re
         let (from, to) = settings::settings().hours;
         return Err(format!("no pings outside {from}:00 to {to}:00, wait until then").into());
     }
-    let token = mac::bot_token().await?;
+    let token = system::bot_token().await?;
     let decode = DecodeConfig::new(Channels::Mono, SampleRate::Hz16000);
     let calls = Songbird::serenity_from_config(Config::default().decode_mode(DecodeMode::Decode(decode)));
     let bot = Bot {

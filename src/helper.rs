@@ -11,8 +11,8 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::time::timeout;
 
-use crate::mac::Result;
 use crate::settings::settings;
+use crate::system::{Result, TOKEN_VARIABLE};
 
 /// An answer takes a second or two. After this long something is wrong.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -169,6 +169,7 @@ impl Helper {
             .args(["--restricted", "--tools", "", "--setting-sources", ""])
             .args(["--strict-mcp-config", "--disable-slash-commands"])
             .current_dir(folder)
+            .env_remove(TOKEN_VARIABLE)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)

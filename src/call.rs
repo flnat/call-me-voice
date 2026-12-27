@@ -14,8 +14,8 @@ use tokio::time::{sleep, timeout, Instant};
 use crate::ears::Ears;
 use crate::hearing::Hearing;
 use crate::helper::Helper;
-use crate::mac::{log, Result};
 use crate::segment;
+use crate::system::{folder, log, Result};
 use crate::voice::Voice;
 
 /// songbird sometimes hears nothing after a join (its issue 310); joining again helps.
@@ -87,7 +87,7 @@ impl Call {
         room: Room,
         present: watch::Receiver<bool>,
     ) -> Result<Self> {
-        let scratch = std::env::temp_dir().join("call-me-voice");
+        let scratch = folder().join("call-me-voice");
         let _ = std::fs::remove_dir_all(&scratch); // Left over from a call that crashed.
         std::fs::create_dir_all(&scratch)?;
         let (ears, heard) = Ears::new(room.owner);

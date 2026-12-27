@@ -1,4 +1,4 @@
-//! Speech recognition: NVIDIA's Parakeet, running on this Mac through sherpa-onnx.
+//! Speech recognition: NVIDIA's Parakeet, running on this computer through sherpa-onnx.
 //! The owner's voice stays in the memory and is never written to the disk.
 //!
 //! Parakeet hears a "Yeah." or a "Thank you." in every second noise, and a cough must not decide
@@ -12,9 +12,9 @@ use sherpa_onnx::{
     VadModelConfig, VoiceActivityDetector,
 };
 
-use crate::mac::{log, Result};
 use crate::segment::SAMPLE_RATE;
 use crate::settings::settings;
+use crate::system::{log, Result};
 
 /// How much the names from the settings are preferred. With more, other words turn into names.
 const NAMES_SCORE: f32 = 2.0;
