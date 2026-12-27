@@ -10,13 +10,13 @@ use serenity::all::{Context, MessageId};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::process::Command;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::{sleep, sleep_until, timeout, Instant};
 
 use crate::call::{abandoned, decision_note, Call, Heard, Room, Spoken};
 use crate::choice::{Choice, Click};
 use crate::clock;
-use crate::helper::{Helper, Wish};
+use crate::helper::{Helper, Wish, WENT_ON};
 use crate::system::{folder, log, Result};
 
 /// How long a question stays open at most.
@@ -322,8 +322,8 @@ impl Session {
                     }
                 }
                 event = self.call.listen(), if here => match event? {
-                    Heard::Sound(sound) => {
-                        let words = self.call.words(&sound).await?;
+                    Heard::Owner(said) => {
+                        let words = self.call.listener.words(said).await?;
                         if words.is_empty() {
                             continue;
                         }
@@ -403,11 +403,13 @@ impl Session {
     ) -> Result<Option<Wish>> {
         loop {
             let (out, sentences) = mpsc::unbounded_channel();
+            let (begins, begun) = oneshot::channel();
             let (waiting, questions, limit) = (&mut self.waiting, &mut self.questions, &mut self.agent_limit);
             let think = async {
                 let wish = helper.answer(&words, out).await;
-                // The agent gets a question at once, while the helper is still speaking.
-                if let Ok(Some(Wish::Ask(asked))) = &wish {
+                // The agent gets a question at once, while the helper is still speaking. Not if the
+                // owner went on, because then the helper asks again, and maybe something else.
+                if let (Ok(Some(Wish::Ask(asked))), Ok(())) = (&wish, begun.await) {
                     log(&format!("question for the agent: {asked}"));
                     *limit = Some(Instant::now() + AGENT_LIMIT);
                     questions.push(asked.clone());
@@ -415,7 +417,7 @@ impl Session {
                 }
                 wish
             };
-            let (wish, spoken) = tokio::join!(think, self.call.speak(sentences));
+            let (wish, spoken) = tokio::join!(think, self.call.speak_and_tell(sentences, begins));
             let wish = match wish {
                 Ok(wish) => wish,
                 Err(why) => {
@@ -431,7 +433,7 @@ impl Session {
                     if !matches!(wish, Some(Wish::Decision(_) | Wish::NoDecision(_))) {
                         return Ok(wish);
                     }
-                    let more = self.call.went_on().await?;
+                    let more = self.call.listener.went_on().await?;
                     if !more.is_empty() {
                         from_owner = true;
                         self.talk.push(format!("Owner: {more}"));
@@ -456,7 +458,7 @@ impl Session {
                 Spoken::WentOn(more) => {
                     from_owner = true;
                     self.talk.push(format!("Owner: {more}"));
-                    words = format!("[your last answer was not spoken, because the owner went on:] {more}");
+                    words = format!("{WENT_ON} {more}");
                 }
             }
         }

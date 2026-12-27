@@ -11,12 +11,18 @@ use songbird::{Event, EventContext};
 use tokio::sync::mpsc;
 use tokio::time::sleep;
 
-use crate::segment::{is_loud, Segmenter};
+use crate::segment::{is_loud, Segmenter, Utterance};
 
 /// Half a second of sound may be an interruption. Less is a cough or an "mm-hm".
 const INTERRUPTION_TICKS: usize = 25;
 /// Gaps between words do not start the count again.
 const WORD_GAP_TICKS: usize = 15;
+
+pub enum Speech {
+    Ended(Utterance),
+    /// This may have been all, or not.
+    Paused(Utterance),
+}
 
 #[derive(Clone)]
 pub struct Ears {
@@ -25,7 +31,7 @@ pub struct Ears {
     segmenter: Arc<Mutex<Segmenter>>,
     run: Arc<Run>,
     heard_anything: Arc<AtomicBool>,
-    utterances: mpsc::UnboundedSender<Vec<i16>>,
+    utterances: mpsc::UnboundedSender<Utterance>,
 }
 
 /// Counts how long the owner has been talking without a real pause.
@@ -47,7 +53,7 @@ impl Run {
 }
 
 impl Ears {
-    pub fn new(owner: UserId) -> (Self, mpsc::UnboundedReceiver<Vec<i16>>) {
+    pub fn new(owner: UserId) -> (Self, mpsc::UnboundedReceiver<Utterance>) {
         let (utterances, heard) = mpsc::unbounded_channel();
         let ears = Self {
             owner,
@@ -58,6 +64,14 @@ impl Ears {
             utterances,
         };
         (ears, heard)
+    }
+
+    /// Takes 20 ms of the owner's sound, or `None` if nothing came.
+    pub fn tick(&self, sound: Option<&[i16]>) {
+        self.run.tick(sound.is_some_and(is_loud));
+        if let Some(utterance) = self.segmenter.lock().unwrap().tick(sound) {
+            let _ = self.utterances.send(utterance);
+        }
     }
 
     /// Forgets everything, for a new start in the channel.
@@ -78,19 +92,37 @@ impl Ears {
         self.segmenter.lock().unwrap().is_open()
     }
 
-    /// Waits for the end of an utterance that has begun. Returns nothing if the owner is silent,
-    /// or if it was only a click: those end without ever being sent.
-    pub async fn finish(&self, heard: &mut mpsc::UnboundedReceiver<Vec<i16>>) -> Option<Vec<i16>> {
+    /// Waits for the end of an utterance that has begun, or a pause in it. Returns nothing if the owner
+    /// is silent, or if it was only a click: those end without ever being sent.
+    pub async fn finish(&self, heard: &mut mpsc::UnboundedReceiver<Utterance>) -> Option<Speech> {
         loop {
             let talking = self.is_talking(); // First, because the utterance is sent before it ends.
             if let Ok(utterance) = heard.try_recv() {
-                return Some(utterance);
+                return Some(Speech::Ended(utterance));
             }
             if !talking {
                 return None;
             }
-            sleep(Duration::from_millis(50)).await;
+            if let Some(so_far) = self.segmenter.lock().unwrap().pause() {
+                return Some(Speech::Paused(so_far));
+            }
+            sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    /// Waits for a pause in which the owner may have finished. Returns the utterance so far.
+    pub async fn pause(&self) -> Utterance {
+        loop {
+            if let Some(so_far) = self.segmenter.lock().unwrap().pause() {
+                return so_far;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Ends the utterance at the pause with this mark, unless the owner has gone on since then.
+    pub fn cut(&self, mark: usize) -> bool {
+        self.segmenter.lock().unwrap().cut(mark)
     }
 
     /// The current utterance as far as it has come.
@@ -123,10 +155,7 @@ impl songbird::EventHandler for Ears {
                 if sound.is_some() {
                     self.heard_anything.store(true, Relaxed);
                 }
-                self.run.tick(sound.is_some_and(is_loud));
-                if let Some(utterance) = self.segmenter.lock().unwrap().tick(sound) {
-                    let _ = self.utterances.send(utterance);
-                }
+                self.tick(sound);
             }
             _ => {}
         }
@@ -151,7 +180,7 @@ mod tests {
                 }
             }
         };
-        assert_eq!(ears.finish(&mut heard).await, None, "silence");
+        assert!(ears.finish(&mut heard).await.is_none(), "silence");
         ears.segmenter
             .lock()
             .unwrap()
@@ -159,9 +188,10 @@ mod tests {
         assert!(ears.is_talking());
         let soon = Duration::from_secs(1);
         let (finished, ()) = tokio::join!(timeout(soon, ears.finish(&mut heard)), async { feed(0) });
-        assert_eq!(finished.expect("must not wait for the next words"), None);
+        assert!(finished.expect("must not wait for the next words").is_none());
         feed(50);
-        assert!(ears.finish(&mut heard).await.is_some(), "real words");
+        let finished = ears.finish(&mut heard).await;
+        assert!(matches!(finished, Some(Speech::Ended(_))), "real words");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Cuts the 20 ms ticks of one speaker into whole utterances.
 
 use std::path::Path;
+use std::time::Duration;
 
 /// What the speech recognition wants. Discord's sound can be decoded to it directly.
 pub const SAMPLE_RATE: u32 = 16_000;
@@ -11,17 +12,31 @@ pub const SAMPLES_PER_TICK: usize = SAMPLE_RATE as usize / 1000 * TICK_MS;
 const QUIET: f32 = 180.0;
 
 /// Silence that ends an utterance. People pause to think, so this is not short.
-const END_SILENCE_TICKS: usize = 1200 / TICK_MS;
+pub const END_SILENCE: Duration = Duration::from_millis(1200);
+const END_SILENCE_TICKS: usize = END_SILENCE.as_millis() as usize / TICK_MS;
+/// Silence after which the program finds out what was said, in case that was all.
+pub const PAUSE: Duration = Duration::from_millis(300);
+const PAUSE_TICKS: usize = PAUSE.as_millis() as usize / TICK_MS;
 /// Anything shorter is a click or a cough.
 const MIN_SPEECH_TICKS: usize = 240 / TICK_MS;
 /// An open microphone that never pauses must not fill the memory.
 const MAX_TICKS: usize = 60_000 / TICK_MS;
+
+/// Something that the owner has said.
+#[derive(Debug, PartialEq)]
+pub struct Utterance {
+    pub sound: Vec<i16>,
+    /// How long they really spoke. As long as this stays the same, no word has been added.
+    pub mark: usize,
+}
 
 #[derive(Default)]
 pub struct Segmenter {
     samples: Vec<i16>,
     speech_ticks: usize,
     silent_ticks: usize,
+    /// How long the owner had spoken at the last pause that was reported.
+    reported: usize,
 }
 
 impl Segmenter {
@@ -35,9 +50,34 @@ impl Segmenter {
         &self.samples
     }
 
+    /// Reports every pause once, with the utterance so far.
+    pub fn pause(&mut self) -> Option<Utterance> {
+        let new = self.is_pause() && self.reported != self.speech_ticks;
+        new.then(|| {
+            self.reported = self.speech_ticks;
+            Utterance {
+                sound: self.samples.clone(),
+                mark: self.speech_ticks,
+            }
+        })
+    }
+
+    /// Ends the utterance at the pause with this mark, unless the owner has gone on since then.
+    pub fn cut(&mut self, mark: usize) -> bool {
+        let still = self.is_pause() && self.speech_ticks == mark;
+        if still {
+            *self = Self::default();
+        }
+        still
+    }
+
+    fn is_pause(&self) -> bool {
+        self.speech_ticks >= MIN_SPEECH_TICKS && self.silent_ticks >= PAUSE_TICKS
+    }
+
     /// Takes one tick of mono sound, or `None` if the speaker sent nothing.
     /// Returns the utterance once the speaker has finished it.
-    pub fn tick(&mut self, sound: Option<&[i16]>) -> Option<Vec<i16>> {
+    pub fn tick(&mut self, sound: Option<&[i16]>) -> Option<Utterance> {
         let loud = sound.is_some_and(is_loud);
         if loud {
             self.speech_ticks += 1;
@@ -54,7 +94,10 @@ impl Segmenter {
             return None;
         }
         let done = std::mem::take(self);
-        (done.speech_ticks >= MIN_SPEECH_TICKS).then_some(done.samples)
+        (done.speech_ticks >= MIN_SPEECH_TICKS).then_some(Utterance {
+            sound: done.samples,
+            mark: done.speech_ticks,
+        })
     }
 }
 
@@ -95,7 +138,7 @@ mod tests {
 
     const SOUND: [i16; SAMPLES_PER_TICK] = [1000; SAMPLES_PER_TICK];
 
-    fn feed(s: &mut Segmenter, sound: Option<&[i16]>, ticks: usize) -> Vec<Vec<i16>> {
+    fn feed(s: &mut Segmenter, sound: Option<&[i16]>, ticks: usize) -> Vec<Utterance> {
         (0..ticks).filter_map(|_| s.tick(sound)).collect()
     }
 
@@ -108,7 +151,27 @@ mod tests {
         let done = feed(&mut s, None, END_SILENCE_TICKS);
         assert_eq!(done.len(), 1);
         let ticks = 100 + 2 * END_SILENCE_TICKS - 1;
-        assert_eq!(done[0].len(), ticks * SAMPLES_PER_TICK);
+        assert_eq!(done[0].sound.len(), ticks * SAMPLES_PER_TICK);
+        assert_eq!(done[0].mark, 100);
+    }
+
+    #[test]
+    fn cuts_at_a_pause_only_if_the_owner_does_not_go_on() {
+        let mut s = Segmenter::default();
+        feed(&mut s, Some(&SOUND), 50);
+        feed(&mut s, None, PAUSE_TICKS - 1);
+        assert_eq!(s.pause(), None, "too short");
+        feed(&mut s, None, 1);
+        let first = s.pause().unwrap().mark;
+        assert_eq!(s.pause(), None, "only once");
+        feed(&mut s, Some(&SOUND), 1);
+        assert!(!s.cut(first), "the owner speaks");
+        feed(&mut s, None, PAUSE_TICKS);
+        assert!(!s.cut(first), "the owner has spoken");
+        let second = s.pause().unwrap().mark;
+        assert!(s.cut(second));
+        assert!(!s.is_open());
+        assert!(feed(&mut s, None, END_SILENCE_TICKS).is_empty(), "not again");
     }
 
     #[test]

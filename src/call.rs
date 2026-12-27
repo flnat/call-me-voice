@@ -11,10 +11,8 @@ use songbird::{CoreEvent, Event, EventContext, Songbird, TrackEvent};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{sleep, timeout, Instant};
 
-use crate::ears::Ears;
-use crate::hearing::Hearing;
 use crate::helper::Helper;
-use crate::segment;
+use crate::listener::{Listener, Said};
 use crate::system::{folder, log, Result};
 use crate::voice::Voice;
 
@@ -46,24 +44,20 @@ pub struct Call {
     ctx: Context,
     calls: Arc<Songbird>,
     room: Room,
-    ears: Ears,
+    pub listener: Listener,
     voice: Voice,
-    hearing: Hearing,
     scratch: PathBuf,
     present: watch::Receiver<bool>,
-    heard: mpsc::UnboundedReceiver<Vec<i16>>,
     /// Since when nobody has said anything.
     quiet_since: Instant,
     rejoins: usize,
     /// Counts the turns, to take another filler each time.
     turns: usize,
-    /// Set if the owner made a sound before the bot had finished saying this. It may be an echo.
-    overlapped: Option<String>,
 }
 
 pub enum Heard {
     /// The owner has said something.
-    Sound(Vec<i16>),
+    Owner(Said),
     /// Nothing for a while.
     Silence,
     /// Not a single sound since joining, see `REJOIN_AFTER`.
@@ -90,28 +84,24 @@ impl Call {
         let scratch = folder().join("call-me-voice");
         let _ = std::fs::remove_dir_all(&scratch); // Left over from a call that crashed.
         std::fs::create_dir_all(&scratch)?;
-        let (ears, heard) = Ears::new(room.owner);
         let call = Self {
             ctx,
             calls,
             room,
-            ears,
+            listener: Listener::load(room.owner)?,
             voice: Voice::load()?,
-            hearing: Hearing::load()?,
             scratch,
             present,
-            heard,
             quiet_since: Instant::now(),
             rejoins: 0,
             turns: 0,
-            overlapped: None,
         };
         for (i, text) in FILLERS.iter().enumerate() {
             call.voice.speak_to_file(text, &call.filler(i)).await?;
         }
         // Whatever does not work should show now, and not when the owner is on the line.
         let folder = call.helper_folder();
-        let (hearing, helper) = tokio::join!(call.hearing.warm_up(), Helper::check(&folder));
+        let (hearing, helper) = tokio::join!(call.listener.warm_up(), Helper::check(&folder));
         hearing?;
         helper?;
         Ok(call)
@@ -129,10 +119,8 @@ impl Call {
 
     /// Joins the voice channel for a new talk, without a ping.
     pub async fn arrive(&mut self) -> Result<()> {
-        self.ears.reset();
+        self.listener.reset();
         self.rejoins = 0;
-        self.overlapped = None;
-        while self.heard.try_recv().is_ok() {}
         self.join().await
     }
 
@@ -179,8 +167,8 @@ impl Call {
             // Some events fire while joining, so listen first.
             let mut call = call.lock().await;
             call.remove_all_global_events();
-            call.add_global_event(CoreEvent::SpeakingStateUpdate.into(), self.ears.clone());
-            call.add_global_event(CoreEvent::VoiceTick.into(), self.ears.clone());
+            call.add_global_event(CoreEvent::SpeakingStateUpdate.into(), self.listener.ears.clone());
+            call.add_global_event(CoreEvent::VoiceTick.into(), self.listener.ears.clone());
         }
         self.calls.join(self.room.guild, self.room.voice).await?;
         Ok(())
@@ -198,53 +186,23 @@ impl Call {
     pub async fn listen(&mut self) -> Result<Heard> {
         loop {
             tokio::select! {
-                sound = self.heard.recv() => return Ok(Heard::Sound(sound.ok_or("the ears are gone")?)),
+                biased;
+                speech = self.listener.speech() => {
+                    if let Some(said) = self.listener.judge(speech?).await? {
+                        return Ok(Heard::Owner(said));
+                    }
+                }
                 () = sleep(Duration::from_secs(1)) => {}
             }
             let quiet = self.quiet_since.elapsed();
-            if !self.ears.heard_anything() && quiet > REJOIN_AFTER && self.rejoins < MAX_REJOINS {
+            if !self.listener.ears.heard_anything() && quiet > REJOIN_AFTER && self.rejoins < MAX_REJOINS {
                 return Ok(Heard::Deaf);
             }
-            if quiet > SILENCE && !self.ears.is_talking() {
+            if quiet > SILENCE && !self.listener.ears.is_talking() {
                 self.quiet_since = Instant::now();
                 return Ok(Heard::Silence);
             }
         }
-    }
-
-    /// Turns what the owner said into words, with a note if it may be an echo. Empty if it was only noise.
-    pub async fn words(&mut self, sound: &[i16]) -> Result<String> {
-        let overlapped = self.overlapped.take();
-        let words = self.understand(sound, "heard").await?;
-        if !words.is_empty() && overlapped.is_some_and(|spoken| is_echo(&words, &spoken)) {
-            return Ok(format!("[may be an echo of your own words, ask again:] {words}"));
-        }
-        Ok(words)
-    }
-
-    async fn understand(&self, sound: &[i16], what: &str) -> Result<String> {
-        let words = self.hearing.words(sound).await?;
-        log(&format!(
-            "{what} (level {:.0}): {words}",
-            segment::loudness(sound)
-        ));
-        Ok(words)
-    }
-
-    /// Whether the owner is really saying something, and not just making a noise.
-    async fn is_interruption(&self, spoken: &str) -> bool {
-        let words = self.understand(&self.ears.so_far(), "interruption").await;
-        words.is_ok_and(|words| !words.is_empty() && !is_echo(&words, spoken))
-    }
-
-    /// What the owner is still saying, or has said since they were last heard.
-    pub async fn went_on(&mut self) -> Result<String> {
-        let mut all = Vec::new();
-        while let Some(sound) = self.ears.finish(&mut self.heard).await {
-            all.push(self.words(&sound).await?);
-        }
-        all.retain(|words| !words.is_empty());
-        Ok(all.join(" "))
     }
 
     /// Says something that is already complete.
@@ -256,7 +214,16 @@ impl Call {
     }
 
     /// Speaks the sentences as they come in, making the next one while the last one plays.
-    pub async fn speak(&mut self, mut sentences: mpsc::UnboundedReceiver<String>) -> Result<Spoken> {
+    pub async fn speak(&mut self, sentences: mpsc::UnboundedReceiver<String>) -> Result<Spoken> {
+        self.speak_and_tell(sentences, oneshot::channel().0).await
+    }
+
+    /// The same. Tells when it begins, and never does if the owner went on.
+    pub async fn speak_and_tell(
+        &mut self,
+        mut sentences: mpsc::UnboundedReceiver<String>,
+        begins: oneshot::Sender<()>,
+    ) -> Result<Spoken> {
         self.turns += 1;
         let (tx, mut ready) = mpsc::channel(8);
         let (voice, scratch, turn) = (self.voice.clone(), self.scratch.clone(), self.turns);
@@ -275,17 +242,19 @@ impl Call {
         let mut next = match timeout(FILLER_AFTER, ready.recv()).await {
             Ok(next) => next,
             Err(_) => {
-                if !self.ears.is_talking() {
+                if !self.listener.ears.is_talking() {
                     self.play(self.filler(turn % FILLERS.len()), "").await?;
                 }
                 ready.recv().await
             }
         };
+        self.listener.leave_time().await;
         // The owner went on in the meantime, so the answer is out of date.
-        let more = self.went_on().await?;
+        let more = self.listener.went_on().await?;
         if !more.is_empty() {
             return Ok(Spoken::WentOn(more));
         }
+        let _ = begins.send(());
         let mut spoken = String::new();
         while let Some(made) = next {
             let (sentence, file) = made?;
@@ -302,12 +271,7 @@ impl Call {
             }
             next = ready.recv().await;
         }
-        // An "mm-hm" while the bot spoke is no answer.
-        while let Ok(sound) = self.heard.try_recv() {
-            let seconds = sound.len() as f32 / segment::SAMPLE_RATE as f32;
-            log(&format!("ignored {seconds:.1} s of sound while the helper spoke"));
-        }
-        self.overlapped = self.ears.is_talking().then(|| spoken.clone());
+        self.listener.forget_while(&spoken);
         self.quiet_since = Instant::now();
         log("helper finished");
         Ok(Spoken::All(spoken))
@@ -327,7 +291,7 @@ impl Call {
             // Keeps playing while it checks.
             let check = async {
                 sleep(Duration::from_millis(100)).await;
-                self.ears.may_be_interrupting() && self.is_interruption(spoken).await
+                self.listener.is_interrupted(spoken).await
             };
             tokio::select! {
                 _ = &mut ended => return Ok(false),
@@ -359,18 +323,6 @@ async fn away(mut present: watch::Receiver<bool>, limit: Duration) {
             _ => return,
         }
     }
-}
-
-/// Whether all of these words, in this order, are in what the bot just said.
-/// The last one may be cut off, because the sound is checked while it goes on.
-fn is_echo(words: &str, spoken: &str) -> bool {
-    let plain = |text: &str| {
-        let letters = text
-            .to_lowercase()
-            .replace(|c: char| !c.is_alphanumeric() && !c.is_whitespace(), "");
-        format!(" {} ", letters.split_whitespace().collect::<Vec<_>>().join(" "))
-    };
-    plain(spoken).contains(plain(words).trim_end())
 }
 
 pub fn decision_note(decision: &str) -> String {
@@ -411,15 +363,5 @@ mod tests {
             .await
             .expect("gone for too long")
             .unwrap();
-    }
-
-    #[test]
-    fn tells_an_echo_from_an_answer() {
-        let spoken = "May I ping you at any time, or only during certain hours?";
-        assert!(is_echo("Only during certain hours.", spoken));
-        assert!(!is_echo("Only during the day.", spoken));
-        assert!(is_echo("only during cert", spoken), "cut off at the end");
-        assert!(!is_echo("our", spoken), "the end of a word");
-        assert!(!is_echo("Stop.", spoken));
     }
 }

@@ -143,28 +143,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs the models, see the README"]
     async fn understands_the_voice_of_the_bot() {
-        let file = std::env::temp_dir().join(format!("call-me-test-{}.wav", std::process::id()));
         let voice = Voice::load().unwrap();
-        voice
-            .speak_to_file("Please wait until Monday.", &file)
-            .await
-            .unwrap();
-        let bytes = std::fs::read(&file).unwrap();
-        std::fs::remove_file(&file).unwrap();
-        let rate = u32::from_le_bytes(bytes[24..28].try_into().unwrap());
-        let sound: Vec<_> = bytes[44..]
-            .as_chunks()
-            .0
-            .iter()
-            .map(|&b| f32::from(i16::from_le_bytes(b)))
-            .collect();
-        let sound: Vec<_> = sherpa_onnx::LinearResampler::create(rate as i32, SAMPLE_RATE as i32)
-            .unwrap()
-            .resample(&sound, true)
-            .into_iter()
-            .map(|s| s as i16)
-            .skip_while(|s| s.abs() < 500)
-            .collect();
+        let sound = voice.sound_for_tests("Please wait until Monday.").await;
         let words = Hearing::load().unwrap().words(&sound).await.unwrap();
         assert!(words.to_lowercase().contains("wait until monday"), "{words}");
     }
@@ -235,7 +215,7 @@ mod tests {
                 .map(|t| Some(&t[..]));
             for tick in ticks.chain([None; 100]) {
                 if let Some(utterance) = segmenter.tick(tick) {
-                    let words = hearing.words(&utterance).await.unwrap();
+                    let words = hearing.words(&utterance.sound).await.unwrap();
                     println!("{} | {words}", path.file_stem().unwrap().display());
                 }
             }

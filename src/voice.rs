@@ -52,6 +52,26 @@ impl Voice {
     }
 }
 
+#[cfg(test)]
+impl Voice {
+    /// The bot's own voice, as if the owner had said it: at 16 kHz, from the first loud moment on.
+    pub async fn sound_for_tests(&self, text: &str) -> Vec<i16> {
+        use crate::segment::SAMPLE_RATE;
+        static NUMBER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let number = NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let file = std::env::temp_dir().join(format!("call-me-test-{}-{number}.wav", std::process::id()));
+        self.speak_to_file(text, &file).await.unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let rate = i32::from_le_bytes(bytes[24..28].try_into().unwrap());
+        let sound = bytes[44..].as_chunks().0.iter();
+        let sound: Vec<_> = sound.map(|&b| f32::from(i16::from_le_bytes(b))).collect();
+        let resampler = sherpa_onnx::LinearResampler::create(rate, SAMPLE_RATE as i32).unwrap();
+        let sound = resampler.resample(&sound, true).into_iter();
+        sound.map(|s| s as i16).skip_while(|s| s.abs() < 500).collect()
+    }
+}
+
 /// Brings speech to this level, without ever clipping.
 fn level(samples: &[f32], decibels: f32) -> Vec<i16> {
     let speech = || samples.iter().filter(|s| s.abs() > 0.005);

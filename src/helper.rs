@@ -49,6 +49,10 @@ written yes.
 - If the owner does not want to decide now or wants to stop, accept it, say goodbye and add a last line:
 NO DECISION: <what the owner said, and what they want instead>";
 
+/// In front of the owner's words if they went on while the helper was thinking.
+pub const WENT_ON: &str =
+    "[your last answer was not spoken and nothing in it was done, because the owner went on:]";
+
 /// What the helper wants from the program, besides speaking.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Wish {
@@ -68,6 +72,9 @@ const WISHES: [(&str, MakeWish); 3] = [
 #[derive(Default)]
 struct Reader {
     rest: String,
+    /// Whether something has come out. The first piece may be only "Great,", so that the owner hears
+    /// something sooner.
+    begun: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -83,6 +90,7 @@ impl Reader {
         while let Some(end) = self.next_end() {
             let rest = self.rest.split_off(end);
             pieces.extend(piece(&std::mem::replace(&mut self.rest, rest)));
+            self.begun |= !pieces.is_empty();
         }
         pieces
     }
@@ -107,7 +115,9 @@ impl Reader {
             return line;
         }
         let mut letters = start.char_indices().zip(start.chars().skip(1));
-        let sentence = letters.find(|((_, c), next)| matches!(c, '.' | '?' | '!') && next.is_whitespace());
+        let sentence = letters.find(|((_, c), next)| {
+            (matches!(c, '.' | '?' | '!') || *c == ',' && !self.begun) && next.is_whitespace()
+        });
         let sentence = sentence.map(|((at, _), _)| skipped + at + 1);
         sentence.into_iter().chain(line).min()
     }
@@ -246,10 +256,24 @@ mod tests {
     }
 
     #[test]
+    fn begins_with_the_first_words() {
+        assert_eq!(
+            read(&["Great, that's Monday, then. So, bye!"]),
+            [
+                sentence("Great,"),
+                sentence("that's Monday, then."),
+                sentence("So, bye!")
+            ]
+        );
+        let decision = Piece::Wish(Wish::Decision("Monday, not today.".into()));
+        assert_eq!(read(&["DECISION: Monday, not today."]), [decision]);
+    }
+
+    #[test]
     fn never_speaks_a_wish() {
         let decision = Piece::Wish(Wish::Decision("Monday. Not today.".into()));
         let whole = "Great, bye!\n\nDECISION: Monday. Not today.";
-        assert_eq!(read(&[whole]), [sentence("Great, bye!"), decision]);
+        assert_eq!(read(&[whole]), [sentence("Great,"), sentence("bye!"), decision]);
         let letters: Vec<_> = whole.split("").collect();
         assert_eq!(read(&letters), read(&[whole]), "letter by letter");
         let no = Piece::Wish(Wish::NoDecision("later".into()));
@@ -289,13 +313,23 @@ mod tests {
             said("Um, and what does the paint cost?").await,
             Some(Wish::Ask(_))
         ));
+        let more = said(&format!("{WENT_ON} And does it smell?")).await;
+        let Some(Wish::Ask(both)) = more else {
+            panic!("must ask again: {more:?}")
+        };
+        let both = both.to_lowercase();
+        assert!(both.contains("cost") || both.contains("price"), "{both}");
+        assert!(both.contains("smell"), "{both}");
         assert_eq!(said("Okay so let's, let's do Monday then.").await, None);
         assert_eq!(
             said("Yes, correct.").await,
             None,
-            "the owner still waits for the price"
+            "the owner still waits for the answers"
         );
-        assert_eq!(said("[the agent answers:] Forty euros.").await, None);
+        assert_eq!(
+            said("[the agent answers:] Forty euros, and it does not smell.").await,
+            None
+        );
         assert_eq!(
             said("Oh, that's a lot. Then rather today after all.").await,
             None,
