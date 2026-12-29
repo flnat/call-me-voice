@@ -42,8 +42,14 @@ The decision:
 - When the owner has made up their mind, repeat the decision in one sentence and ask whether that is right.
 - Only after a clear yes to that question, say goodbye and add a last line:
 DECISION: <the decision, with everything the owner wants the agent to know>
-- An answer that is unclear is not a yes. Name the decision again and ask whether it is right, so that yes \
-or no is the answer. Do not offer the options again.
+- A plain \"yes\" or \"no\" to a yes-or-no question is clear: take it as it is.
+- An answer that is unclear is not a yes. A lone \"now\", \"nose\" or \"no but\" may have been a \"no\". Then do \
+not ask for yes or no again, because the same may happen again. Name the decision and ask the owner to say \
+one of two short phrases that sound different, one to keep it and one to change it, like \"keep Monday\" or \
+\"change it\". Neither phrase may contain \"no\", \"not\" or \"don't\". If they say the one to keep it, that is a \
+clear yes, unless a note says that it may be an echo.
+- A lone \"yes\" to the question with the two phrases is not clear, because it may mean \"yes, I said no\". \
+Name the decision and ask whether it is right.
 - If it is about real data, secrets, deleting, money or publishing, say that the agent will still ask for a \
 written yes.
 - If the owner does not want to decide now or wants to stop, accept it, say goodbye and add a last line:
@@ -338,6 +344,55 @@ mod tests {
         assert_eq!(said("Well, the sofa.").await, None, "that was no yes");
         let wish = said("Yes, today, that's right.").await;
         assert!(matches!(wish, Some(Wish::Decision(d)) if d.to_lowercase().contains("today")));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// With 34 computer voices, every fifth lone "No." arrived as another word. That must neither decide
+    /// anything nor lead to the same question again. A clear "No." is no reason to doubt.
+    #[tokio::test]
+    #[ignore = "asks Claude"]
+    async fn a_misheard_no_decides_nothing() {
+        let folder = std::env::temp_dir().join(format!("call-me-misheard-{}", std::process::id()));
+        let briefing = "Shall the new version of the photo app go out to all users? The tests pass, but two \
+            people have not looked at it yet. If it goes out, it cannot be taken back. I recommend yes.";
+        let talk = async |name: &str, turns: &[&str]| {
+            let folder = folder.join(name);
+            let mut helper = Helper::start(&folder, briefing, &[]).unwrap();
+            let hello = "[the owner has joined the call. Greet them and ask the question.]";
+            let mut answers: Vec<(String, Option<Wish>)> = Vec::new();
+            for words in [hello].iter().chain(turns) {
+                let (out, mut sentences) = mpsc::unbounded_channel();
+                let wish = helper.answer(words, out).await.unwrap();
+                let mut said = String::new();
+                while let Some(sentence) = sentences.recv().await {
+                    said += &format!("{} ", sentence.to_lowercase());
+                }
+                println!("{name} | {words}\n   -> {said}{wish:?}");
+                answers.push((said, wish));
+            }
+            let (_, last) = answers.pop().unwrap();
+            for (said, wish) in answers {
+                assert_eq!(wish, None, "{name}, too early: {said}");
+            }
+            last
+        };
+        let (change, yes, twice, clear) = tokio::join!(
+            talk("change", &["Yes.", "Now.", "Change it."]),
+            // The first "yes" after "now" may mean "yes, I said no".
+            talk("yes", &["Yes.", "Now.", "Yes.", "Yes."]),
+            talk("twice", &["Now.", "Now."]),
+            talk("clear", &["No.", "Yes."]),
+        );
+        assert_eq!((change, twice), (None, None));
+        assert!(matches!(yes, Some(Wish::Decision(_))), "{yes:?}");
+        let Some(Wish::Decision(no)) = clear else {
+            panic!("a clear no: {clear:?}")
+        };
+        let no = no.to_lowercase();
+        let means_no = ["not ", "n't", "hold", "wait", "until"]
+            .iter()
+            .any(|word| no.contains(word));
+        assert!(means_no, "{no}");
         std::fs::remove_dir_all(folder).unwrap();
     }
 }
