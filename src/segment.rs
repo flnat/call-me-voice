@@ -252,11 +252,9 @@ mod tests {
         feed(&mut s, None, PAUSE_TICKS);
         assert_eq!(s.pause(), None);
         let done = feed(&mut s, None, END_SILENCE_TICKS).pop().unwrap();
-        assert_eq!(
-            (done.before.as_str(), done.mark),
-            ("One.", 51),
-            "but it is not lost"
-        );
+        assert_eq!((done.before.as_str(), done.mark), ("One.", 51));
+        let length = (1 + END_SILENCE_TICKS) * SAMPLES_PER_TICK;
+        assert_eq!(done.sound.len(), length, "but it is not lost");
     }
 
     #[test]

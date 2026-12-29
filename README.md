@@ -103,7 +103,7 @@ Speech recognition mishears, a loud noise can still sound like a "yeah", and the
 
 ## Tests
 
-`cargo test` needs neither the models nor Discord. `cargo test -- --ignored` tries the models and the helper, which uses a little of your Claude plan.
+`cargo test` needs neither the models nor Discord. `cargo test -- --ignored --test-threads=1` tries the models and the helper, which uses a little of your Claude plan.
 
 ## Contributing
 
