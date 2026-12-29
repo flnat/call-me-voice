@@ -9,13 +9,14 @@ updates:
       default-days: 7
     commit-message:
       prefix: chore
-    # Also what our dependencies depend on.
-    allow:
-      - dependency-type: all
     ignore:
       # 2.x dropped espeak-ng and then stays silent on words that are not in its list.
       - dependency-name: "sherpa-onnx*"
         versions: [">=2"]
+      # Only here to turn on WAV for songbird, which uses 0.5. With another version the bot falls
+      # silent, and the tests on GitHub do not notice, because they have no voice.
+      - dependency-name: "symphonia"
+        versions: [">=0.6"]
     groups:
       # These must fit together: songbird builds on serenity and on symphonia.
       discord:
