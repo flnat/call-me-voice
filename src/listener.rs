@@ -15,6 +15,15 @@ use crate::system::{log, Result};
 /// the answer is thrown away.
 const THINK_AFTER: Duration = Duration::from_millis(500);
 
+/// To recognize a second of speech takes about 0.09 seconds. So that this does not grow and grow while
+/// somebody talks, only the words are kept of a part this long, best up to the end of a sentence.
+const LONG: Duration = Duration::from_secs(5);
+const TOO_LONG: Duration = Duration::from_secs(8);
+
+fn samples(time: Duration) -> usize {
+    time.as_secs() as usize * segment::SAMPLE_RATE as usize
+}
+
 /// What the owner has said.
 pub enum Said {
     Sound(Utterance),
@@ -79,13 +88,18 @@ impl Listener {
     /// it counts at once, and the helper can start to think.
     async fn is_that_all(&mut self, so_far: Utterance) -> Result<Option<Said>> {
         let paused = Instant::now() - segment::PAUSE;
-        let words = self.understand(&so_far.sound, "pause after").await?;
-        if is_whole(&words) {
+        let words = self.understand(&so_far, "pause after").await?;
+        let whole = is_whole(&words);
+        if whole {
             sleep_until(paused + THINK_AFTER).await;
             if self.ears.cut(so_far.mark) {
                 self.not_before = Some(paused + segment::END_SILENCE);
+                self.known = None; // Another utterance can be just as long.
                 return Ok(Some(Said::Sentence(words)));
             }
+        }
+        if so_far.sound.len() > samples(if whole { LONG } else { TOO_LONG }) {
+            self.ears.settle(&so_far, &words);
         }
         self.known = Some((so_far.mark, words));
         Ok(None)
@@ -96,7 +110,7 @@ impl Listener {
         let words = match said {
             Said::Sound(utterance) => match self.known.take() {
                 Some((mark, words)) if mark == utterance.mark => words,
-                _ => self.understand(&utterance.sound, "heard").await?,
+                _ => self.understand(&utterance, "heard").await?,
             },
             Said::Sentence(words) => words,
         };
@@ -107,7 +121,13 @@ impl Listener {
         Ok(words)
     }
 
-    async fn understand(&self, sound: &[i16], what: &str) -> Result<String> {
+    /// All words of an utterance, with those that are settled already.
+    async fn understand(&self, utterance: &Utterance, what: &str) -> Result<String> {
+        let words = self.recognize(&utterance.sound, what).await?;
+        Ok(format!("{} {words}", utterance.before).trim().to_owned())
+    }
+
+    async fn recognize(&self, sound: &[i16], what: &str) -> Result<String> {
         let words = self.hearing.words(sound).await?;
         log(&format!(
             "{what} (level {:.0}): {words}",
@@ -121,7 +141,7 @@ impl Listener {
         if !self.ears.may_be_interrupting() {
             return false;
         }
-        let words = self.understand(&self.ears.so_far(), "interruption").await;
+        let words = self.recognize(&self.ears.so_far(), "interruption").await;
         words.is_ok_and(|words| !words.is_empty() && !is_echo(&words, spoken))
     }
 
@@ -185,6 +205,7 @@ mod tests {
     use super::*;
     use crate::segment::SAMPLES_PER_TICK;
     use crate::voice::Voice;
+    use tokio::time::timeout;
 
     /// Plays a sound to the ears as fast as it would come from Discord, and then silence.
     /// Returns what was heard, and how long after the last word.
@@ -220,23 +241,124 @@ mod tests {
         let voice = Voice::load().unwrap();
         let mut listener = Listener::load(UserId::new(1)).unwrap();
         listener.warm_up().await.unwrap();
-        let long = "Yes, keep it faster like this, and any way to make it even faster is always welcome, \
-            because then it really feels like a conversation with somebody";
-        for (text, whole) in [
-            ("Yes, that is right.", true),
-            ("Yes, on Monday, but", false),
-            (&format!("{long}, and"), false),
+        let long = "Keep it like this, and any way to make it even faster is always welcome, because then \
+            it really feels like a conversation with somebody";
+        for (parts, whole) in [
+            (vec!["Yes, that is right."], true),
+            (vec!["Yes, on Monday, but"], false),
+            (vec![&format!("{long}."), &format!("{long}, and")], false),
         ] {
-            let sound = voice.sound_for_tests(text).await;
+            let mut sound = Vec::new();
+            for part in &parts {
+                sound.extend([0; SAMPLES_PER_TICK * 20]); // Only a short breath in between.
+                sound.extend(voice.sound_for_tests(part).await);
+            }
             let (early, words, after) = hear(&mut listener, &sound).await;
             println!("{after:.1?} early: {early} | {words}");
             assert_eq!(is_whole(&words), whole, "{words}");
+            let found = words.to_lowercase().matches("conversation").count();
+            assert_eq!(found, parts.concat().matches("conversation").count(), "{words}");
             // A little more than the usual silence, but never the time to recognize it all again.
             assert!(
-                after < segment::END_SILENCE + Duration::from_millis(500),
+                after < segment::END_SILENCE + Duration::from_millis(350),
                 "{after:?}: {words}"
             );
         }
+    }
+
+    /// People stop to think in the middle of a sentence, for longer or shorter.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs the models, see the README"]
+    async fn loses_no_words_of_a_long_answer() {
+        let voice = Voice::load().unwrap();
+        let mut listener = Listener::load(UserId::new(1)).unwrap();
+        listener.warm_up().await.unwrap();
+        let parts = [
+            ("I looked at the first plan this morning, and", 700),
+            ("I think that the second one is better, because", 1000),
+            ("it costs less and we can start on Monday.", 340),
+            ("The only thing that worries me is the", 900),
+            ("old computer in the kitchen, which", 400),
+            ("nobody has touched since last summer.", 360),
+            (
+                "Please ask my neighbor whether the garden door is open, and",
+                1100,
+            ),
+            ("if it is not, then", 600),
+            ("bring the blue key from the small box under the", 800),
+            ("window.", 320),
+            ("After that you can order the paint, but", 1000),
+            ("not more than four buckets of it.", 380),
+            ("And tell me tomorrow how far you have come.", 0),
+        ];
+        let mut sound = Vec::new();
+        for (part, pause) in parts {
+            sound.extend(voice.sound_for_tests(part).await);
+            sound.extend(vec![0; SAMPLES_PER_TICK * (pause / 20)]);
+        }
+        let ears = listener.ears.clone();
+        let ticks: Vec<_> = sound.as_chunks::<SAMPLES_PER_TICK>().0.to_vec();
+        let last = ticks.iter().rposition(|tick| segment::is_loud(tick)).unwrap();
+        let start = Instant::now();
+        let feed = tokio::spawn(async move {
+            for i in 0..ticks.len() + 100 {
+                ears.tick(ticks.get(i).map(|tick| &tick[..]));
+                sleep_until(start + Duration::from_millis(20) * i as u32).await;
+            }
+        });
+        let end = start + Duration::from_millis(20) * last as u32;
+        let (mut heard, mut after) = (Vec::new(), Duration::ZERO);
+        while !feed.is_finished() || listener.ears.is_talking() {
+            let Ok(speech) = timeout(Duration::from_millis(100), listener.speech()).await else {
+                continue;
+            };
+            let speech = speech.unwrap();
+            if let Some(said) = listener.judge(speech).await.unwrap() {
+                heard.push(listener.words(said).await.unwrap());
+                after = Instant::now().saturating_duration_since(end);
+            }
+        }
+        feed.await.unwrap();
+        let plain = |text: &str| -> Vec<String> {
+            let text = text
+                .to_lowercase()
+                .replace(|c: char| !c.is_alphanumeric() && c != ' ', "");
+            text.split_whitespace().map(str::to_owned).collect()
+        };
+        let said = plain(&parts.map(|(part, _)| part).join(" "));
+        let at_once = plain(&listener.recognize(&sound, "at once").await.unwrap());
+        let in_parts = plain(&heard.join(" "));
+        println!(
+            "{:.0} s of speech, answer after {after:.1?}",
+            sound.len() as f32 / 16_000.0
+        );
+        println!("in {} pieces: {heard:#?}", heard.len());
+        println!(
+            "wrong words in parts: {}, at once: {}, of {}",
+            wrong(&said, &in_parts),
+            wrong(&said, &at_once),
+            said.len()
+        );
+        assert!(wrong(&said, &in_parts) <= said.len() / 20, "{heard:?}");
+        assert!(
+            after < segment::END_SILENCE + Duration::from_millis(350),
+            "{after:?}"
+        );
+    }
+
+    /// How many words are missing, added or different.
+    fn wrong(said: &[String], heard: &[String]) -> usize {
+        let mut row: Vec<usize> = (0..=heard.len()).collect();
+        for (i, word) in said.iter().enumerate() {
+            let mut corner = std::mem::replace(&mut row[0], i + 1);
+            for (j, other) in heard.iter().enumerate() {
+                let best = (corner + usize::from(word != other))
+                    .min(row[j] + 1)
+                    .min(row[j + 1] + 1);
+                corner = std::mem::replace(&mut row[j + 1], best);
+            }
+        }
+        row[heard.len()]
     }
 
     #[test]

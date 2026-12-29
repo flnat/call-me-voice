@@ -25,6 +25,9 @@ const MAX_TICKS: usize = 60_000 / TICK_MS;
 /// Something that the owner has said.
 #[derive(Debug, PartialEq)]
 pub struct Utterance {
+    /// The words of the part that is settled already, see `Segmenter::settle`.
+    pub before: String,
+    /// The sound after that.
     pub sound: Vec<i16>,
     /// How long they really spoke. As long as this stays the same, no word has been added.
     pub mark: usize,
@@ -32,6 +35,9 @@ pub struct Utterance {
 
 #[derive(Default)]
 pub struct Segmenter {
+    before: String,
+    /// How long the owner had spoken when that part was settled.
+    settled: usize,
     samples: Vec<i16>,
     speech_ticks: usize,
     silent_ticks: usize,
@@ -50,15 +56,14 @@ impl Segmenter {
         &self.samples
     }
 
-    /// Reports every pause once, with the utterance so far.
+    /// Reports every pause once, with the utterance so far. A click after a settled part is no news.
     pub fn pause(&mut self) -> Option<Utterance> {
-        let new = self.is_pause() && self.reported != self.speech_ticks;
+        let new = self.is_pause()
+            && self.reported != self.speech_ticks
+            && self.speech_ticks - self.settled >= MIN_SPEECH_TICKS;
         new.then(|| {
             self.reported = self.speech_ticks;
-            Utterance {
-                sound: self.samples.clone(),
-                mark: self.speech_ticks,
-            }
+            self.utterance()
         })
     }
 
@@ -69,6 +74,32 @@ impl Segmenter {
             *self = Self::default();
         }
         still
+    }
+
+    /// Keeps only the words of this utterance and forgets its sound, so that a long one need not be
+    /// recognized again from the start. Does nothing if that utterance has ended.
+    pub fn settle(&mut self, so_far: &Utterance, words: &str) {
+        if self.reported == so_far.mark {
+            self.before = words.to_owned();
+            self.settled = so_far.mark;
+            let quiet = self.samples.len() - self.without_quiet_start().len();
+            self.samples.drain(..quiet + so_far.sound.len());
+        }
+    }
+
+    fn utterance(&self) -> Utterance {
+        Utterance {
+            before: self.before.clone(),
+            sound: self.without_quiet_start().to_vec(),
+            mark: self.speech_ticks,
+        }
+    }
+
+    /// Without the silence that is left of the pause after a settled part.
+    fn without_quiet_start(&self) -> &[i16] {
+        let ticks = self.samples.chunks(SAMPLES_PER_TICK);
+        let quiet = ticks.take_while(|tick| !is_loud(tick)).count();
+        &self.samples[(quiet * SAMPLES_PER_TICK).min(self.samples.len())..]
     }
 
     fn is_pause(&self) -> bool {
@@ -94,10 +125,7 @@ impl Segmenter {
             return None;
         }
         let done = std::mem::take(self);
-        (done.speech_ticks >= MIN_SPEECH_TICKS).then_some(Utterance {
-            sound: done.samples,
-            mark: done.speech_ticks,
-        })
+        (done.speech_ticks >= MIN_SPEECH_TICKS).then(|| done.utterance())
     }
 }
 
@@ -172,6 +200,63 @@ mod tests {
         assert!(s.cut(second));
         assert!(!s.is_open());
         assert!(feed(&mut s, None, END_SILENCE_TICKS).is_empty(), "not again");
+    }
+
+    #[test]
+    fn keeps_only_the_words_of_a_settled_part() {
+        let mut s = Segmenter::default();
+        feed(&mut s, Some(&SOUND), 50);
+        feed(&mut s, None, PAUSE_TICKS);
+        let first = s.pause().unwrap();
+        feed(&mut s, None, 3); // Goes on while the words are recognized.
+        s.settle(&first, "One.");
+        feed(&mut s, None, 3);
+        feed(&mut s, Some(&SOUND), 20);
+        feed(&mut s, None, PAUSE_TICKS);
+        let second = s.pause().unwrap();
+        assert_eq!((second.before.as_str(), second.mark), ("One.", 70));
+        assert_eq!(second.sound.len(), (20 + PAUSE_TICKS) * SAMPLES_PER_TICK);
+        s.settle(&second, "One. Two.");
+        let done = feed(&mut s, None, END_SILENCE_TICKS).pop().unwrap();
+        assert_eq!((done.before.as_str(), done.sound.len()), ("One. Two.", 0));
+        feed(&mut s, Some(&SOUND), 20);
+        s.settle(&second, "Too late.");
+        feed(&mut s, None, PAUSE_TICKS);
+        assert_eq!(s.pause().unwrap().before, "", "another utterance");
+    }
+
+    #[test]
+    fn keeps_what_is_said_while_a_part_is_settled() {
+        let mut s = Segmenter::default();
+        feed(&mut s, Some(&SOUND), 50);
+        feed(&mut s, None, PAUSE_TICKS);
+        let first = s.pause().unwrap();
+        feed(&mut s, None, 5);
+        feed(&mut s, Some(&SOUND), 10); // Goes on while the words are recognized.
+        s.settle(&first, "One.");
+        feed(&mut s, Some(&SOUND), 10);
+        feed(&mut s, None, PAUSE_TICKS);
+        let second = s.pause().unwrap();
+        assert_eq!((second.before.as_str(), second.mark), ("One.", 70));
+        assert_eq!(second.sound.len(), (20 + PAUSE_TICKS) * SAMPLES_PER_TICK);
+    }
+
+    #[test]
+    fn a_click_after_a_settled_part_waits_for_the_end() {
+        let mut s = Segmenter::default();
+        feed(&mut s, Some(&SOUND), 50);
+        feed(&mut s, None, PAUSE_TICKS);
+        let first = s.pause().unwrap();
+        s.settle(&first, "One.");
+        feed(&mut s, Some(&SOUND), 1);
+        feed(&mut s, None, PAUSE_TICKS);
+        assert_eq!(s.pause(), None);
+        let done = feed(&mut s, None, END_SILENCE_TICKS).pop().unwrap();
+        assert_eq!(
+            (done.before.as_str(), done.mark),
+            ("One.", 51),
+            "but it is not lost"
+        );
     }
 
     #[test]

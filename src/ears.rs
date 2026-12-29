@@ -125,6 +125,11 @@ impl Ears {
         self.segmenter.lock().unwrap().cut(mark)
     }
 
+    /// Keeps only the words of this part of the utterance.
+    pub fn settle(&self, so_far: &Utterance, words: &str) {
+        self.segmenter.lock().unwrap().settle(so_far, words);
+    }
+
     /// The current utterance as far as it has come.
     pub fn so_far(&self) -> Vec<i16> {
         self.segmenter.lock().unwrap().so_far().to_vec()
