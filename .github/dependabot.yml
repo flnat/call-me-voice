@@ -1,0 +1,36 @@
+version: 2
+
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+    # Also what our dependencies depend on.
+    allow:
+      - dependency-type: all
+    ignore:
+      # 2.x dropped espeak-ng and then stays silent on words that are not in its list.
+      - dependency-name: "sherpa-onnx*"
+        versions: [">=2"]
+    groups:
+      # These must fit together: songbird builds on serenity and on symphonia.
+      discord:
+        patterns: ["serenity*", "songbird", "symphonia*"]
+      minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+    groups:
+      actions:
+        patterns: ["*"]
