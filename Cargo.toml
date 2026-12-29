@@ -16,7 +16,7 @@ serde_json = "1"
 # 2.x dropped espeak-ng and then stays silent on words that are not in its list.
 sherpa-onnx = "=1.13.8"
 songbird = { version = "0.6.1", default-features = false, features = ["driver", "gateway", "native", "receive", "serenity", "tungstenite"] }
-symphonia = { version = "0.5.2", default-features = false, features = ["wav", "pcm"] }
+symphonia = { version = "0.6.1", default-features = false, features = ["wav", "pcm"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "sync", "time"] }
 
 [profile.dev]
